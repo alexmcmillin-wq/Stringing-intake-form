@@ -144,6 +144,20 @@ function cleanData(d) {
   return out;
 }
 
+// A job can only become paid with a 4-digit receipt number.
+// Jobs that were already paid before receipt numbers existed may keep saving without one.
+const RECEIPT_RE = /^\d{4}$/;
+async function receiptProblem(table, id, data, merge) {
+  if (table !== "jobs") return null;
+  const cur = await pool.query("SELECT data FROM jobs WHERE id = $1", [id]);
+  const prev = cur.rows[0] ? cur.rows[0].data : null;
+  const next = merge && prev ? { ...prev, ...data } : data;
+  if (next.receiptNo && !RECEIPT_RE.test(String(next.receiptNo))) return "The receipt number must be exactly 4 digits.";
+  if (next.paid !== true || RECEIPT_RE.test(String(next.receiptNo || ""))) return null;
+  if (prev && prev.paid === true && !prev.receiptNo) return null; // legacy paid job
+  return "Enter the 4-digit receipt number to mark this job paid.";
+}
+
 app.post("/api/login", (req, res) => {
   const ip = req.ip;
   if (throttled(ip)) return res.status(429).json({ error: "Too many wrong PINs. Try again in 15 minutes." });
@@ -173,6 +187,8 @@ app.put("/api/:table/:id", auth, async (req, res, next) => {
   const data = cleanData(req.body && req.body.data);
   if (!data) return res.status(400).json({ error: "Missing data." });
   try {
+    const problem = await receiptProblem(req.params.table, req.params.id, data, false);
+    if (problem) return res.status(400).json({ error: problem });
     await pool.query(
       `INSERT INTO ${req.params.table} (id, data, updated_at) VALUES ($1, $2, now())
        ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()`,
@@ -187,6 +203,8 @@ app.patch("/api/:table/:id", auth, async (req, res, next) => {
   const data = cleanData(req.body && req.body.data);
   if (!data) return res.status(400).json({ error: "Missing data." });
   try {
+    const problem = await receiptProblem(req.params.table, req.params.id, data, true);
+    if (problem) return res.status(400).json({ error: problem });
     const r = await pool.query(`UPDATE ${req.params.table} SET data = data || $2::jsonb, updated_at = now() WHERE id = $1`, [req.params.id, data]);
     if (!r.rowCount) return res.status(404).json({ error: "That record no longer exists." });
     res.json({ ok: true });
@@ -224,7 +242,15 @@ app.post("/api/import", auth, ownerOnly, async (req, res, next) => {
 });
 
 app.get("/healthz", (req, res) => res.send("ok"));
-app.use(express.static(path.join(__dirname, "public"), { index: "index.html", maxAge: 0 }));
+// The page can live at public/index.html (preferred) or next to server.js.
+const fs = require("fs");
+const PAGE = [path.join(__dirname, "public", "index.html"), path.join(__dirname, "index.html")].find((p) => fs.existsSync(p));
+console.log(PAGE ? `Serving page from ${path.relative(__dirname, PAGE)}` : "WARNING: index.html not found. Put it in a folder named public in the repository.");
+app.get(["/", "/index.html"], (req, res) => {
+  if (!PAGE) return res.status(404).type("text").send("The server is running, but index.html is missing from the repository. Upload it into a folder named public, then redeploy.");
+  res.setHeader("Cache-Control", "no-cache");
+  res.sendFile(PAGE);
+});
 
 app.use((err, req, res, next) => {
   console.error(err);
