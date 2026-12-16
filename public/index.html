@@ -249,7 +249,9 @@ tr.click:hover td { background: var(--field); }
             <label>Status<select id="j_status"><option>Received</option><option>Strung</option><option>Picked up</option></select></label>
             <label>Price ($)<input id="j_price" inputmode="decimal" placeholder="35"></label>
             <label>Paid<select id="j_paid"><option value="no">Not paid</option><option value="yes">Paid</option></select></label>
+            <label id="receiptWrap" hidden><span>Receipt #<span class="req" aria-hidden="true"></span></span><input id="j_receipt" inputmode="numeric" maxlength="4" autocomplete="off" placeholder="4 digits" aria-describedby="receiptHelp"></label>
           </div>
+          <div class="conv" id="receiptHelp" hidden>A paid job needs the 4-digit receipt number.</div>
           <label>Notes<textarea id="j_notes" placeholder="Broke at the top of the mains, prefers a crisp feel, etc."></textarea></label>
         </fieldset>
 
@@ -309,6 +311,19 @@ tr.click:hover td { background: var(--field); }
       <span class="status-msg err" id="loginMsg" role="status"></span>
     </div>
     <div class="hint">This device stays unlocked for 30 days. Use Lock in the top bar to sign out.</div>
+  </form>
+</div>
+
+<div class="overlay" id="receiptOverlay" role="dialog" aria-modal="true" aria-labelledby="receiptTitle">
+  <form class="modal" id="receiptForm" novalidate>
+    <h2 id="receiptTitle">Mark paid</h2>
+    <div class="hint" id="receiptWho"></div>
+    <label><span>Receipt #<span class="req" aria-hidden="true"></span></span><input id="rq_receipt" inputmode="numeric" maxlength="4" autocomplete="off" placeholder="4 digits" required></label>
+    <div class="btns">
+      <button class="btn primary" type="submit" id="rq_save">Mark paid</button>
+      <button class="btn" type="button" id="rq_cancel">Cancel</button>
+      <span class="status-msg err" id="rq_msg" role="status"></span>
+    </div>
   </form>
 </div>
 
@@ -469,7 +484,7 @@ tr.click:hover td { background: var(--field); }
   function applySetup(j, includeJob) {
     Object.entries(F).forEach(([k, id]) => setSel($(id), j[k] || ""));
     setConfig(j.config || "Full bed"); setUnit(j.unit || "lbs");
-    if (includeJob) { Object.entries(JOBF).forEach(([k, id]) => setSel($(id), j[k] || "")); $("j_paid").value = j.paid ? "yes" : "no"; }
+    if (includeJob) { Object.entries(JOBF).forEach(([k, id]) => setSel($(id), j[k] || "")); $("j_paid").value = j.paid ? "yes" : "no"; $("j_receipt").value = j.receiptNo || ""; toggleReceipt(); }
     updateConv();
   }
   function readForm() {
@@ -477,6 +492,7 @@ tr.click:hover td { background: var(--field); }
     Object.entries(F).forEach(([k, id]) => (o[k] = $(id).value.trim()));
     Object.entries(JOBF).forEach(([k, id]) => (o[k] = $(id).value.trim()));
     o.config = config; o.unit = unit; o.paid = $("j_paid").value === "yes";
+    o.receiptNo = o.paid ? $("j_receipt").value.trim() : "";
     if (config === "Full bed") { o.crossesString = o.mainsString; o.crossesGauge = o.mainsGauge; o.crossesTension = o.mainsTension; }
     return o;
   }
@@ -484,11 +500,19 @@ tr.click:hover td { background: var(--field); }
     editingJobId = null; selectedClientId = null;
     $("jobForm").reset();
     $("j_in").value = today(0); $("j_due").value = today(2);
-    setConfig("Full bed"); setUnit("lbs");
+    setConfig("Full bed"); setUnit("lbs"); toggleReceipt();
     $("clientState").textContent = "New client";
     $("saveBtn").textContent = "Save job"; $("deleteJobBtn").hidden = true; $("ticketBtn").hidden = true; $("confirmDelJob").classList.remove("show");
     renderHistory(); updateConv();
   }
+  const RECEIPT_RE = /^\d{4}$/;
+  function toggleReceipt() {
+    const on = $("j_paid").value === "yes";
+    $("receiptWrap").hidden = !on; $("receiptHelp").hidden = !on;
+  }
+  $("j_paid").addEventListener("change", () => { toggleReceipt(); if ($("j_paid").value === "yes") $("j_receipt").focus(); });
+  const digitsOnly = (el) => el.addEventListener("input", () => { const v = el.value.replace(/\D/g, "").slice(0, 4); if (v !== el.value) el.value = v; });
+  digitsOnly($("j_receipt"));
   function flash(msg, err) { const m = $("saveMsg"); m.textContent = msg; m.classList.toggle("err", !!err); clearTimeout(flash.t); flash.t = setTimeout(() => (m.textContent = ""), 4000); }
   $("clearBtn").addEventListener("click", resetForm);
 
@@ -514,6 +538,11 @@ tr.click:hover td { background: var(--field); }
     if (!name) { flash("Enter the client's name.", true); nameInput.focus(); return; }
     const data = readForm();
     if (!data.mainsTension) { flash("Enter a tension.", true); $("m_tension").focus(); return; }
+    if (data.paid && !RECEIPT_RE.test(data.receiptNo)) {
+      const prev = editingJobId ? jobs.find((x) => x.id === editingJobId) : null;
+      const legacy = prev && prev.paid && !prev.receiptNo && !data.receiptNo; // paid before receipt numbers existed
+      if (!legacy) { flash("Enter the 4-digit receipt number.", true); $("j_receipt").focus(); return; }
+    }
     const btn = $("saveBtn"); btn.disabled = true;
     try {
       // client record
@@ -569,7 +598,7 @@ tr.click:hover td { background: var(--field); }
     const showPicked = $("showPicked").checked;
     const cutoff = Date.now() - 30 * 864e5;
     const t = today(0);
-    const match = (j) => !q || [j.clientName, racquetText(j), stringText(j), j.racquetTag].join(" ").toLowerCase().includes(q);
+    const match = (j) => !q || [j.clientName, racquetText(j), stringText(j), j.racquetTag, j.receiptNo].join(" ").toLowerCase().includes(q);
     const open = jobs.filter((j) => j.status !== "Picked up").length;
     $("queueCount").textContent = open ? String(open) : "";
     $("queueCols").innerHTML = STATUSES.map((s) => {
@@ -586,7 +615,7 @@ tr.click:hover td { background: var(--field); }
             <div class="who"><span>${esc(j.clientName)}</span>${overdue ? `<span class="chip bad">Overdue</span>` : dueToday ? `<span class="chip warn">Due today</span>` : j.dateDue ? `<span class="conv">Due ${esc(fmtDate(j.dateDue))}</span>` : ""}</div>
             <div class="meta">${esc(racquetText(j))}${j.racquetTag ? " · " + esc(j.racquetTag) : ""}</div>
             <div class="meta">${esc(stringText(j))} · <span class="ten">${esc(tensionText(j))}</span></div>
-            <div class="meta">${j.paid ? `<span class="chip ok">Paid</span>` : `<span class="chip warn">Unpaid${j.price ? " $" + esc(j.price) : ""}</span>`}${j.notes ? " · " + esc(j.notes) : ""}</div>
+            <div class="meta">${j.paid ? `<span class="chip ok">Paid${j.receiptNo ? " · #" + esc(j.receiptNo) : ""}</span>` : `<span class="chip warn">Unpaid${j.price ? " $" + esc(j.price) : ""}</span>`}${j.notes ? " · " + esc(j.notes) : ""}</div>
             <div class="btns">
               ${next && canWrite ? `<button class="btn small primary" type="button" data-advance="${esc(j.id)}" data-to="${esc(next)}">Mark ${esc(next.toLowerCase())}</button>` : ""}
               ${!j.paid && canWrite ? `<button class="btn small" type="button" data-paid="${esc(j.id)}">Mark paid</button>` : ""}
@@ -607,7 +636,7 @@ tr.click:hover td { background: var(--field); }
     if (!db) return;
     try {
       if (adv) { adv.disabled = true; const to = adv.dataset.to; await db.doc("jobs/" + adv.dataset.advance).update({ status: to, updatedAt: Date.now(), pickedUpAt: to === "Picked up" ? Date.now() : null }); }
-      if (paid) { paid.disabled = true; await db.doc("jobs/" + paid.dataset.paid).update({ paid: true, updatedAt: Date.now() }); }
+      if (paid) { openReceipt(paid.dataset.paid); }
     } catch (err) { notice("Couldn't update that job. " + ((err && err.message) || "Try again.")); }
   });
 
@@ -621,7 +650,7 @@ tr.click:hover td { background: var(--field); }
       .map((c) => ({ c, js: jobsFor(c.id) }))
       .filter(({ c, js }) => {
         if (!words.length) return true;
-        const hay = [c.name, c.phone, c.email, c.notes].concat(js.map((j) => [racquetText(j), j.racquetTag, j.mainsString, j.crossesString, j.stencil, j.extras, j.notes, j.mainsTension, j.crossesTension].join(" "))).join(" ").toLowerCase();
+        const hay = [c.name, c.phone, c.email, c.notes].concat(js.map((j) => [racquetText(j), j.racquetTag, j.mainsString, j.crossesString, j.stencil, j.extras, j.notes, j.mainsTension, j.crossesTension, j.receiptNo].join(" "))).join(" ").toLowerCase();
         if (digits.length >= 4 && (c.phone || "").replace(/\D/g, "").includes(digits)) return true;
         return words.every((w) => hay.includes(w));
       })
@@ -693,6 +722,32 @@ tr.click:hover td { background: var(--field); }
     } catch (err) { m.textContent = err && err.message ? err.message : "That file couldn't be imported."; m.classList.add("err"); }
   });
 
+  // ---------- mark paid with receipt ----------
+  let receiptJobId = null;
+  digitsOnly($("rq_receipt"));
+  $("rq_receipt").addEventListener("input", () => { $("rq_msg").textContent = ""; });
+  function openReceipt(id) {
+    const j = jobs.find((x) => x.id === id); if (!j) return;
+    receiptJobId = id;
+    $("receiptWho").textContent = `${j.clientName} · ${racquetText(j)}${j.price ? " · $" + j.price : ""}`;
+    $("rq_receipt").value = ""; $("rq_msg").textContent = "";
+    $("receiptOverlay").classList.add("show");
+    setTimeout(() => $("rq_receipt").focus(), 0);
+  }
+  function closeReceipt() { receiptJobId = null; $("receiptOverlay").classList.remove("show"); }
+  $("rq_cancel").addEventListener("click", closeReceipt);
+  $("receiptOverlay").addEventListener("click", (e) => { if (e.target.id === "receiptOverlay") closeReceipt(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("receiptOverlay").classList.contains("show")) closeReceipt(); });
+  $("receiptForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const v = $("rq_receipt").value.trim();
+    if (!RECEIPT_RE.test(v)) { $("rq_msg").textContent = "Enter exactly 4 digits."; $("rq_receipt").focus(); return; }
+    const btn = $("rq_save"); btn.disabled = true;
+    try { await db.doc("jobs/" + receiptJobId).update({ paid: true, receiptNo: v, updatedAt: Date.now() }); closeReceipt(); }
+    catch (err) { $("rq_msg").textContent = (err && err.message) || "Couldn't save. Try again."; }
+    finally { btn.disabled = false; }
+  });
+
   // ---------- printable tag ----------
   let ticketJob = null, ticketClient = null;
   function jobNo(id) { return String(id || "").replace(/[^a-z0-9]/gi, "").slice(-5).toUpperCase(); }
@@ -745,13 +800,13 @@ td.t { text-align: right; font-family: "Courier New", monospace; font-weight: 70
     ${j.extras ? `<tr><th>Extras</th><td colspan="2">${e(j.extras)}</td></tr>` : ""}
   </table>
   <div class="kv"><span>In <b>${e(fmtDate(j.dateIn))}</b></span><span>Due <b>${e(fmtDate(j.dateDue))}</b></span></div>
-  <div class="kv"><span>${j.price ? `$<b>${e(j.price)}</b>` : "Price —"}</span><span><b>${j.paid ? "PAID" : "UNPAID"}</b></span></div>
+  <div class="kv"><span>${j.price ? `$<b>${e(j.price)}</b>` : "Price —"}</span><span><b>${j.paid ? "PAID" + (j.receiptNo ? " #" + e(j.receiptNo) : "") : "UNPAID"}</b></span></div>
   ${j.notes ? `<div class="notes">${e(j.notes)}</div>` : ""}
   <div class="cut"><span>✂ claim stub</span></div>
   <div class="stub">
     <div class="row"><span class="no">#${e(jobNo(j.id))}</span><span>Due <b>${e(fmtDate(j.dateDue))}</b></span></div>
     <div class="name">${e(j.clientName)}</div>
-    <div class="row"><span>${e(racquetText(j))}</span><span>${j.price ? "$" + e(j.price) : ""}${j.paid ? " paid" : ""}</span></div>
+    <div class="row"><span>${e(racquetText(j))}</span><span>${j.price ? "$" + e(j.price) : ""}${j.paid ? " paid" + (j.receiptNo ? " #" + e(j.receiptNo) : "") : ""}</span></div>
   </div>
 </div>
 ${autoPrint ? `<script>window.addEventListener("load",function(){setTimeout(function(){window.print()},200)});<\/script>` : ""}
